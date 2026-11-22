@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fuzzy-app"
+version = "1.0.0"
+description = "Desktop application for binomial fuzzy numbers: operations, generation, K-medoids clustering"
+requires-python = ">=3.11"
+dependencies = ["fuzzy-binomial", "PySide6", "matplotlib", "pandas", "numpy"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+fuzzy-app = "fuzzy_app.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
