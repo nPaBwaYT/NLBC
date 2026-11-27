@@ -49,6 +49,45 @@ class UniformSampler:
         return [(int(n), float(p)) for n, p in zip(ns, ps)]
 
 
+def shape_characteristics(n: int, p: float) -> tuple[int, float]:
+    """(width, power_norm) of the binomial number (n, p).
+
+    width: number of points with membership >= 0.5 (the size of the 0.5-cut);
+    power_norm: sum of the membership divided by n + 1, a value in (0, 1].
+    """
+    mu = BinomialFuzzyNumber(n, p).distribution()[1]
+    return int((mu >= 0.5).sum()), float(mu.sum()) / (n + 1)
+
+
+class ThresholdSampler:
+    """Keeps only the pairs of ``base`` whose width and power_norm reach the thresholds.
+
+    Rejection sampling in batches. If the thresholds are too strict for the (n, p) ranges, it raises
+    InvalidParameterError after MAX_ROUNDS batches instead of looping forever.
+    """
+
+    MAX_ROUNDS = 200
+
+    def __init__(self, base: ParameterSampler, min_width: int, min_power_norm: float):
+        self.base = base
+        self.min_width = min_width
+        self.min_power_norm = min_power_norm
+
+    def sample(self, count: int, rng: np.random.Generator) -> list[tuple[int, float]]:
+        out: list[tuple[int, float]] = []
+        for _ in range(self.MAX_ROUNDS):
+            for n, p in self.base.sample(max(4 * (count - len(out)), 16), rng):
+                width, power_norm = shape_characteristics(n, p)
+                if width >= self.min_width and power_norm >= self.min_power_norm:
+                    out.append((n, p))
+                    if len(out) == count:
+                        return out
+        raise InvalidParameterError(
+            f"could not draw {count} numbers with width >= {self.min_width} "
+            f"and power_norm >= {self.min_power_norm}; lower the thresholds or widen the n and p ranges"
+        )
+
+
 @dataclass
 class FuzzyDataset:
     """A named set of binomial fuzzy numbers with ids and generation parameters."""
@@ -126,32 +165,41 @@ def generate_binomial_set(
     random_state: int | None = None,
     sampler: ParameterSampler | None = None,
     name: str = "dataset",
+    min_width: int = 1,
+    min_power_norm: float = 0.0,
 ) -> FuzzyDataset:
     """Generate ``count`` binomial fuzzy numbers.
 
-    params record everything needed to regenerate: count, n_range, p_range,
-    random_state (as given), seed (effective seed, always an int), sampler.
+    min_width and min_power_norm are thresholds on :func:`shape_characteristics`; the defaults
+    accept every number. params record everything needed to regenerate: count, n_range, p_range,
+    random_state (as given), seed (effective seed, always an int), sampler, thresholds.
     """
     if isinstance(count, bool) or not isinstance(count, numbers.Integral) or count < 1:
         raise InvalidParameterError(f"count must be a positive integer, got {count!r}")
     count = int(count)
+    if isinstance(min_width, bool) or not isinstance(min_width, numbers.Integral) or min_width < 1:
+        raise InvalidParameterError(f"min_width must be a positive integer, got {min_width!r}")
+    if isinstance(min_power_norm, bool) or not isinstance(min_power_norm, numbers.Real) or not 0 <= min_power_norm <= 1:
+        raise InvalidParameterError(f"min_power_norm must lie in [0, 1], got {min_power_norm!r}")
     seed = _check_seed(random_state)
-    if sampler is None:
-        sampler = UniformSampler(n_range, p_range)
+    base = sampler if sampler is not None else UniformSampler(n_range, p_range)
+    active = ThresholdSampler(base, int(min_width), float(min_power_norm)) if (min_width, min_power_norm) != (1, 0) else base
     if seed is None:
         seed = int(np.random.SeedSequence().entropy)  # type: ignore[arg-type]
     rng = np.random.default_rng(seed)
-    pairs = sampler.sample(count, rng)
+    pairs = active.sample(count, rng)
     items = [BinomialFuzzyNumber(n, p) for n, p in pairs]
-    rng_n = getattr(sampler, "n_range", None)
-    rng_p = getattr(sampler, "p_range", None)
+    rng_n = getattr(base, "n_range", None)
+    rng_p = getattr(base, "p_range", None)
     params = {
         "count": count,
         "n_range": list(rng_n) if rng_n is not None else None,
         "p_range": list(rng_p) if rng_p is not None else None,
         "random_state": _check_seed(random_state),
         "seed": seed,
-        "sampler": type(sampler).__name__,
+        "sampler": type(base).__name__,
+        "min_width": int(min_width),
+        "min_power_norm": float(min_power_norm),
     }
     return FuzzyDataset(name, _make_ids(count), items, params)
 
@@ -185,5 +233,11 @@ def regenerate(
         count = int(params.get("count", len(dataset)))
         n_range = tuple(params["n_range"])
         p_range = tuple(params["p_range"])
-        return generate_binomial_set(count, n_range, p_range, seed, name=dataset.name)  # type: ignore[arg-type]
-    return generate_binomial_set(int(params.get("count", len(dataset))), random_state=seed, sampler=sampler, name=dataset.name)
+        return generate_binomial_set(
+            count, n_range, p_range, seed, name=dataset.name,  # type: ignore[arg-type]
+            min_width=int(params.get("min_width", 1)), min_power_norm=float(params.get("min_power_norm", 0.0)),
+        )
+    return generate_binomial_set(
+        int(params.get("count", len(dataset))), random_state=seed, sampler=sampler, name=dataset.name,
+        min_width=int(params.get("min_width", 1)), min_power_norm=float(params.get("min_power_norm", 0.0)),
+    )

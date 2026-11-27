@@ -6,9 +6,23 @@ from typing import Any
 
 import numpy as np
 from matplotlib.axes import Axes
+from matplotlib.backends import backend_qt
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+
+def _keep_pixel_ratio(self: backend_qt.FigureCanvasQT) -> None:
+    """Leave the canvas at device pixel ratio 1.
+
+    matplotlib re-reads ``devicePixelRatioF()`` on show and on screen changes. On Wayland with
+    fractional scaling (Ubuntu 26.04, PySide6 6.12, matplotlib 3.11) that path segfaults while the
+    main window is shown. Canvases stay at ratio 1: plots are a little softer on HiDPI screens.
+    """
+
+
+# Workaround, remove when the matplotlib/PySide6 combination no longer crashes on show.
+backend_qt.FigureCanvasQT._update_pixel_ratio = _keep_pixel_ratio
 
 
 class PlotWidget(QWidget):

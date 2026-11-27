@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from fuzzy_app.gui.main_window import MainWindow  # noqa: E402
 from fuzzy_app.gui.pages.base import BasePage  # noqa: E402
+from fuzzy_app.gui.pages.visualization_page import SLIDER_STEPS  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -58,27 +59,21 @@ def test_main_window_smoke(app, svc, tmp_path):
         inaxes, xdata, ydata = object(), 5.0, 1.1
     viz._on_alpha_click(AlphaEv())
     assert "α-срез при α = 0.80" in viz.alpha_label.text()
-    # parameter filter: off → everything in the selected cluster; on → narrowed by n
+    # parameter filter: off → everything in the selected cluster; on → narrowed by the width slider
     viz.cluster_combo.setCurrentIndex(0)
     viz._apply_filter()
     assert viz._mask.all()
     viz.filter_panel.setChecked(True)
-    lo, hi = viz.filter_panel.spins["n"]
-    lo.setValue(10)
-    hi.setValue(12)
+    params = svc.object_parameters(viz._view.key).value
+    viz.filter_panel.sliders["width"].setValue(SLIDER_STEPS // 2)
+    thr = viz.filter_panel.threshold("width")
     viz._apply_filter()
-    ns = [f.n for f in svc.get_dataset(name).value.items]
-    assert viz._mask.sum() == sum(10 <= n <= 12 for n in ns)
+    assert viz._mask.sum() == (params["width"] >= thr).sum()
     assert viz.filter_panel.title().endswith(f"показано {viz._mask.sum()} из 200")
-    # typed values apply without Enter; Enter/Space bubbling up from a field must not toggle the box
+    # Enter/Space bubbling up from a slider must not toggle the box
     from PySide6.QtCore import QEvent, Qt
     from PySide6.QtGui import QKeyEvent
     from PySide6.QtTest import QTest
-    from fuzzy_app.gui.pages.visualization_page import DEBOUNCE_MS
-    lo.selectAll()
-    QTest.keyClicks(lo, "11")
-    QTest.qWait(DEBOUNCE_MS + 100)
-    assert lo.value() == 11 and viz._mask.sum() == sum(11 <= n <= 12 for n in ns)
     for key in (Qt.Key.Key_Return, Qt.Key.Key_Space):
         for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
             app.sendEvent(viz.filter_panel, QKeyEvent(kind, key, Qt.KeyboardModifier.NoModifier))

@@ -32,16 +32,27 @@ from fuzzy_app.gui.plot_widget import PlotWidget, cluster_colors
 from fuzzy_app.service import FILTER_FIELDS, ClusteringView, FuzzyWorkspaceService, ObjectFilter
 
 TAB_TITLES = ["μ объектов", "Медоиды", "α-срезы", "Диаграмма параметров", "Матрица расстояний", "Статистика"]
-#: spin box precision of each filter field
-DECIMALS = {"n": 0, "p": 3, "mode": 0, "centroid": 2, "sigma": 3, "silhouette": 3}
+#: precision of each filter field: decimals of the threshold label and of the range limits
+DECIMALS = {"width": 0, "power_norm": 3}
+#: slider resolution: positions 0..SLIDER_STEPS across the data range of a field
+SLIDER_STEPS = 1000
 #: redraw delay after a filter or α change, ms (typing, spin arrows and the slider fire in bursts)
 DEBOUNCE_MS = 250
+def cut_text(lo: float, hi: float) -> str:
+    """An α-cut written out as a set of integers, e.g. {6, 7, 8, 9}."""
+    return "{" + ", ".join(f"{k:g}" for k in range(int(lo), int(hi) + 1)) + "}"
+
+
 #: label every row of the α-cut chart up to this many objects
 MAX_ROW_LABELS = 40
 
 
 class FilterPanel(QGroupBox):
-    """Range of every :data:`FILTER_FIELDS` parameter plus an id substring; off (collapsed) by default."""
+    """Two thresholds (sliders) on the μ-based characteristics of :data:`FILTER_FIELDS` plus an id substring.
+
+    A slider sets the lower bound of its field: only objects with the value at or above the threshold stay.
+    Off (collapsed) by default.
+    """
 
     TITLE = "Фильтр величин"
 
@@ -51,7 +62,8 @@ class FilterPanel(QGroupBox):
         super().__init__(self.TITLE, parent)
         self.setCheckable(True)
         self.setChecked(False)
-        self.spins: dict[str, tuple[QDoubleSpinBox, QDoubleSpinBox]] = {}
+        self.sliders: dict[str, QSlider] = {}
+        self.value_labels: dict[str, QLabel] = {}
         self._limits: dict[str, tuple[float, float]] = {}
         self.body = QWidget()
         self.body.setVisible(False)
@@ -60,21 +72,17 @@ class FilterPanel(QGroupBox):
         outer.addWidget(self.body)
         grid = QGridLayout(self.body)
         grid.setContentsMargins(0, 0, 0, 0)
-        for i, (name, title) in enumerate(FILTER_FIELDS.items()):
-            row, col = divmod(i, 3)
-            lo, hi = QDoubleSpinBox(), QDoubleSpinBox()
-            for sp in (lo, hi):
-                sp.setDecimals(DECIMALS[name])
-                sp.setSingleStep(10.0 ** -max(DECIMALS[name] - 1, 0))
-                sp.valueChanged.connect(self.changed)
-            # keep lo <= hi without error dialogs
-            lo.valueChanged.connect(hi.setMinimum)
-            hi.valueChanged.connect(lo.setMaximum)
-            self.spins[name] = (lo, hi)
-            grid.addWidget(QLabel(f"{title}:"), row, col * 4)
-            grid.addWidget(lo, row, col * 4 + 1)
-            grid.addWidget(QLabel("–"), row, col * 4 + 2)
-            grid.addWidget(hi, row, col * 4 + 3)
+        for row, (name, title) in enumerate(FILTER_FIELDS.items()):
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(0, SLIDER_STEPS)
+            slider.valueChanged.connect(lambda _pos, n=name: self._slider_moved(n))
+            label = QLabel()
+            label.setMinimumWidth(80)
+            self.sliders[name] = slider
+            self.value_labels[name] = label
+            grid.addWidget(QLabel(f"{title}, порог ≥"), row, 0)
+            grid.addWidget(slider, row, 1)
+            grid.addWidget(label, row, 2)
         self.id_edit = QLineEdit()
         self.id_edit.setPlaceholderText("часть id")
         self.id_edit.setClearButtonEnabled(True)
@@ -85,7 +93,7 @@ class FilterPanel(QGroupBox):
         bottom.addWidget(QLabel("id содержит:"))
         bottom.addWidget(self.id_edit, 1)
         bottom.addWidget(self.reset_button)
-        grid.addLayout(bottom, 2, 0, 1, 12)
+        grid.addLayout(bottom, len(FILTER_FIELDS), 0, 1, 3)
         self.toggled.connect(self.body.setVisible)
         self.toggled.connect(self.changed)
 
@@ -109,44 +117,52 @@ class FilterPanel(QGroupBox):
         """Show "shown of total" in the title (None clears it)."""
         self.setTitle(self.TITLE if shown is None else f"{self.TITLE} — показано {shown} из {total}")
 
+    def threshold(self, name: str) -> float:
+        """Lower bound of a field from its slider position, rounded to the field's precision."""
+        a, b = self._limits.get(name, (0.0, 0.0))
+        return round(a + (b - a) * self.sliders[name].value() / SLIDER_STEPS, DECIMALS[name])
+
+    def _refresh_labels(self) -> None:
+        for name, label in self.value_labels.items():
+            label.setText(f"{self.threshold(name):.{DECIMALS[name]}f}")
+
+    def _slider_moved(self, name: str) -> None:
+        self._refresh_labels()
+        self.changed.emit()
+
     def set_frame(self, df: pd.DataFrame) -> None:
-        """Fit every range to the data and reset the filter to "everything"."""
+        """Fit every slider to the data and reset the filter to "everything"."""
         self._limits = {}
-        for name, (lo, hi) in self.spins.items():
+        for name in FILTER_FIELDS:
             col = df[name].to_numpy(dtype=float) if name in df else np.array([])
             col = col[np.isfinite(col)]
             scale = 10.0 ** DECIMALS[name]
-            # round outwards so that the extreme objects stay inside the displayed range
+            # round outwards so that the extreme objects stay inside the range
             a = math.floor(col.min() * scale) / scale if col.size else 0.0
             b = math.ceil(col.max() * scale) / scale if col.size else 0.0
             self._limits[name] = (a, b)
         self.reset()
 
     def reset(self) -> None:
-        """Ranges back to the data limits, id substring cleared."""
-        for name, (lo, hi) in self.spins.items():
-            a, b = self._limits.get(name, (0.0, 0.0))
-            for sp in (lo, hi):
-                sp.blockSignals(True)
-                sp.setRange(a, b)
-            lo.setValue(a)
-            hi.setValue(b)
-            for sp in (lo, hi):
-                sp.blockSignals(False)
+        """Thresholds back to "everything", id substring cleared."""
+        for slider in self.sliders.values():
+            slider.blockSignals(True)
+            slider.setValue(0)
+            slider.blockSignals(False)
+        self._refresh_labels()
         self.id_edit.blockSignals(True)
         self.id_edit.clear()
         self.id_edit.blockSignals(False)
         self.changed.emit()
 
     def object_filter(self, clusters: list[int] | None) -> ObjectFilter:
-        """The filter to pass to the service; ranges equal to the data limits are left out."""
+        """The filter to pass to the service; sliders at zero are left out."""
         if not self.isChecked():
             return ObjectFilter(clusters=clusters)
         ranges = {}
-        for name, (lo, hi) in self.spins.items():
-            bounds = (lo.value(), hi.value())
-            if bounds != self._limits.get(name):
-                ranges[name] = bounds
+        for name, slider in self.sliders.items():
+            if slider.value() > 0:
+                ranges[name] = (self.threshold(name), self._limits.get(name, (0.0, 0.0))[1])
         return ObjectFilter(ranges=ranges, clusters=clusters, id_contains=self.id_edit.text())
 
 
@@ -350,7 +366,7 @@ class VisualizationPage(BasePage):
             xs, mus = items[m].distribution()
             lo, hi = self._cuts.at[m, "lo"], self._cuts.at[m, "hi"]
             ax.plot(xs, mus, color=colors[j], linewidth=2.8,
-                    label=f"медоид {j}: {res.ids[m]}, α-срез {lo:g}..{hi:g}")
+                    label=f"медоид {j}: {res.ids[m]}, α-срез {cut_text(lo, hi)}")
         self._draw_alpha_level(ax, medoids)
         ax.set_xlabel("k")
         ax.set_ylabel("μ(k)")
@@ -377,7 +393,7 @@ class VisualizationPage(BasePage):
             inside = mus >= a
             lo, hi, size = self._cuts.at[m, "lo"], self._cuts.at[m, "hi"], self._cuts.at[m, "size"]
             ax.plot(xs, mus, "-", color=colors[j], linewidth=1.2,
-                    label=f"{j}: {res.ids[m]} (n={f.n}, p={f.p:.2f}); α-срез {lo:g}..{hi:g} ({size} т.)")
+                    label=f"{j}: {res.ids[m]} (n={f.n}, p={f.p:.2f}); α-срез {cut_text(lo, hi)} ({size} т.)")
             ax.plot(xs[inside], mus[inside], "o", markersize=5, color=colors[j])
             ax.plot(xs[~inside], mus[~inside], "o", markersize=4, color=colors[j], markerfacecolor="none")
         self._draw_alpha_level(ax, medoids)
@@ -523,5 +539,5 @@ class VisualizationPage(BasePage):
         f, c = v.dataset.items[i], self._cuts.iloc[i]
         self.alpha_label.setText(
             f"{v.result.ids[i]}: n={f.n}, p={f.p:.3f}, кластер {int(v.result.labels[i])};  "
-            f"α-срез при α = {self.alpha:.2f}: {{{c['lo']:g}, …, {c['hi']:g}}}, точек {int(c['size'])}"
+            f"α-срез при α = {self.alpha:.2f}: {cut_text(c['lo'], c['hi'])}, точек {int(c['size'])}"
         )

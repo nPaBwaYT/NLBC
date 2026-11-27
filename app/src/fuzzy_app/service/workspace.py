@@ -30,12 +30,8 @@ OPERATIONS: dict[str, tuple[str, Callable[[Any, Any], Any]]] = {
 INITS = ("build", "random", "kmedoids++")
 METHODS = ("pam", "alternate")
 FILTER_FIELDS: dict[str, str] = {
-    "n": "n",
-    "p": "p",
-    "mode": "мода",
-    "centroid": "центр тяжести",
-    "sigma": "σ",
-    "silhouette": "силуэт",
+    "width": "ширина α-среза (α = 0,5)",
+    "power_norm": "площадь Σμ/(n+1)",
 }
 """Numeric columns of :meth:`FuzzyWorkspaceService.object_parameters` usable in :class:`ObjectFilter`."""
 
@@ -287,8 +283,10 @@ class FuzzyWorkspaceService:
         p_range: tuple[float, float],
         seed: int | None = None,
         name: str | None = None,
+        min_width: int = 1,
+        min_power_norm: float = 0.0,
     ) -> Result[str]:
-        """Generate a dataset of 100..300 items; returns its name."""
+        """Generate a dataset of 100..300 items above the width and area thresholds; returns its name."""
         if not _is_int(count) or not COUNT_MIN <= count <= COUNT_MAX:
             raise ServiceError(f"Количество величин должно быть целым от {COUNT_MIN} до {COUNT_MAX}.")
         n_min, n_max = _check_n(n_range[0], "n min"), _check_n(n_range[1], "n max")
@@ -297,6 +295,10 @@ class FuzzyWorkspaceService:
         p_min, p_max = _check_p(p_range[0], "p min"), _check_p(p_range[1], "p max")
         if p_min > p_max:
             raise ServiceError("p min не должно превышать p max.")
+        if not _is_int(min_width) or not 1 <= min_width <= n_max + 1:
+            raise ServiceError(f"Порог ширины должен быть целым от 1 до {n_max + 1}.")
+        if isinstance(min_power_norm, bool) or not isinstance(min_power_norm, numbers.Real) or not 0 <= min_power_norm <= 1:
+            raise ServiceError("Порог площади должен лежать в диапазоне от 0 до 1.")
         seed = _check_seed(seed)
         name = (name or "").strip()
         if name:
@@ -310,7 +312,15 @@ class FuzzyWorkspaceService:
                 name = f"D{self._s.counters['dataset']}"
                 if name not in self._s.datasets:
                     break
-        ds = fb.generate_binomial_set(int(count), (n_min, n_max), (p_min, p_max), seed, name=name)
+        try:
+            ds = fb.generate_binomial_set(
+                int(count), (n_min, n_max), (p_min, p_max), seed, name=name,
+                min_width=int(min_width), min_power_norm=float(min_power_norm),
+            )
+        except InvalidParameterError:
+            raise ServiceError(
+                "Не удалось подобрать величины с такими порогами: ослабьте пороги или расширьте диапазоны n и p."
+            ) from None
         self._s.datasets[name] = ds
         return self._ok(
             "generate_dataset", name, f"Сгенерирован набор {name}: {count} величин, seed={ds.params['seed']}"
@@ -479,6 +489,11 @@ class FuzzyWorkspaceService:
         df["is_medoid"] = False
         df.loc[np.asarray(v.result.medoid_indices, dtype=int), "is_medoid"] = True
         df["silhouette"] = v.result.silhouette_samples
+        # μ-based characteristics, in the order of the dataset rows: width = number of points of the
+        # 0.5-cut, power_norm = Σμ / (n+1) (Σμ itself is 1 / max P(X=k))
+        mus = [f.distribution()[1] for f in v.dataset.items]
+        df["width"] = [int((mu >= 0.5).sum()) for mu in mus]
+        df["power_norm"] = [float(mu.sum()) / (n + 1) for mu, n in zip(mus, df["n"])]
         return df
 
     @_guarded("filter_objects")

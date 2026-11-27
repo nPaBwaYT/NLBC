@@ -147,15 +147,15 @@ def test_filter_objects(svc):
     assert {"mode", "centroid", "sigma", "silhouette", "cluster", "is_medoid"} <= set(params.columns)
     assert np.allclose(params["sigma"], np.sqrt(params["n"] * params["p"] * (1 - params["p"])))
     assert svc.filter_objects(key, ObjectFilter()).value.all()
-    mask = svc.filter_objects(key, ObjectFilter(ranges={"n": (8, 12), "p": (0.2, 0.6)})).value
-    expected = params["n"].between(8, 12) & params["p"].between(0.2, 0.6)
+    mask = svc.filter_objects(key, ObjectFilter(ranges={"width": (3, 6), "power_norm": (0.1, 1.0)})).value
+    expected = params["width"].between(3, 6) & params["power_norm"].between(0.1, 1.0)
     assert mask.any() and (mask == expected.to_numpy()).all()
     mask = svc.filter_objects(key, ObjectFilter(clusters=[1])).value
     assert (mask == (params["cluster"] == 1).to_numpy()).all()
     first = params["id"].iloc[0]
     mask = svc.filter_objects(key, ObjectFilter(id_contains=first.lower())).value
     assert mask[0] and mask.sum() >= 1
-    assert not svc.filter_objects(key, ObjectFilter(ranges={"n": (5, 1)})).ok
+    assert not svc.filter_objects(key, ObjectFilter(ranges={"width": (5, 1)})).ok
     assert not svc.filter_objects(key, ObjectFilter(ranges={"bogus": (0, 1)})).ok
     assert not svc.filter_objects("ghost", ObjectFilter()).ok
 
@@ -293,3 +293,35 @@ def test_state_listener(svc):
     svc.create_number(5, 0.5)
     svc.create_number(0, 0.5)
     assert len(calls) == 1
+
+
+
+def test_width_and_power_norm(svc):
+    from scipy.stats import binom
+
+    name = gen(svc, 100)
+    key = svc.run_clustering(name, 3, seed=1).value and svc.clustering_key(name, 3)
+    params = svc.object_parameters(key).value
+    mus = [binom.pmf(np.arange(n + 1), n, p) / binom.pmf(np.arange(n + 1), n, p).max() for n, p in zip(params["n"], params["p"])]
+    # width: points of the 0.5-cut; power_norm: sum of membership over n+1
+    assert (params["width"] == [int((mu >= 0.5).sum()) for mu in mus]).all()
+    assert np.allclose(params["power_norm"], [mu.sum() / (n + 1) for mu, n in zip(mus, params["n"])])
+    mask = svc.filter_objects(key, ObjectFilter(ranges={"power_norm": (0.3, np.inf)})).value
+    assert mask.sum() == (params["power_norm"] >= 0.3).sum()
+
+
+def test_generation_thresholds(svc):
+    from fuzzy_binomial.generation.generator import shape_characteristics
+
+    r = svc.generate_dataset(100, (5, 20), (0.1, 0.9), 1, "T1", min_width=4, min_power_norm=0.3)
+    assert r.ok, r.error
+    chars = [shape_characteristics(f.n, f.p) for f in svc.get_dataset("T1").value.items]
+    assert all(w >= 4 and pn >= 0.3 for w, pn in chars)
+    # regeneration keeps the thresholds
+    assert svc.regenerate_dataset("T1", new_seed=False).ok
+    chars = [shape_characteristics(f.n, f.p) for f in svc.get_dataset("T1").value.items]
+    assert all(w >= 4 and pn >= 0.3 for w, pn in chars)
+    # unreachable thresholds give a Russian message instead of a crash
+    bad = svc.generate_dataset(100, (5, 6), (0.5, 0.5), 1, "T2", min_width=20)
+    assert not bad.ok and "порог" in bad.error.lower()
+    assert not svc.generate_dataset(100, (5, 20), (0.1, 0.9), 1, "T3", min_power_norm=1.5).ok

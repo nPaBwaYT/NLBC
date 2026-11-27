@@ -65,9 +65,10 @@ class ClusteringPage(BasePage):
         self.k = QSpinBox()
         self.k.setRange(2, 20)
         self.k.setValue(4)
-        self.metric = QComboBox()
+        # not `self.metric`: it would shadow QWidget.metric(), which Qt calls while painting
+        self.metric_combo = QComboBox()
         for m in service.available_metrics():
-            self.metric.addItem(m, m)
+            self.metric_combo.addItem(m, m)
         self.init = QComboBox()
         for d, t in INITS:
             self.init.addItem(t, d)
@@ -86,7 +87,7 @@ class ClusteringPage(BasePage):
         form.addRow("Набор", self.dataset)
         form.addRow("Алгоритм", self.method)
         form.addRow("k (число кластеров)", self.k)
-        form.addRow("Метрика", self.metric)
+        form.addRow("Метрика", self.metric_combo)
         form.addRow("Инициализация", self.init)
         row = QHBoxLayout()
         row.addWidget(self.seed)
@@ -152,7 +153,7 @@ class ClusteringPage(BasePage):
 
     def _params(self) -> dict:
         return {
-            "metric": self.metric.currentData(),
+            "metric": self.metric_combo.currentData(),
             "init": self.init.currentData(),
             "method": self.method.currentData(),
             "max_iter": self.max_iter.value(),
